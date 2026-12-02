@@ -36,7 +36,11 @@
 html{height:100%;scroll-padding-top:env(safe-area-inset-top,0px)}
 body{margin:0;min-height:100%;background:var(--paper);color:var(--ink);font-family:var(--font);font-size:16px;line-height:1.45;-webkit-tap-highlight-color:transparent}
 button,input{font:inherit;color:inherit}
-button{cursor:pointer}
+button{cursor:pointer;touch-action:manipulation}
+html{-webkit-text-size-adjust:100%}
+body{overscroll-behavior-y:none}
+.steps{margin:0 0 12px;padding-left:20px;display:grid;gap:6px;font-size:.95rem}
+.linkbtn{justify-self:start;border:0;background:none;color:var(--muted);font-size:.85rem;padding:4px 2px;text-decoration:underline;text-underline-offset:3px}
 :focus-visible{outline:2.5px solid var(--accent);outline-offset:2px}
 .app{max-width:1080px;margin:0 auto;padding:14px 16px 96px;display:grid;gap:14px}
 @media (min-width:860px){
@@ -138,7 +142,7 @@ dialog img{width:100%;border-radius:8px;display:block;margin:10px 0}
       <h1>Estudio de fondos</h1>
       <div class="hdr">
         <button class="btn inst" id="install" hidden>Instalar app</button>
-        <span class="ver" title="Versión de la app">V.6</span>
+        <span class="ver" title="Versión de la app">V.7</span>
       </div>
     </div>
     <p>Cambia el fondo de tus prendas, una a la vez</p>
@@ -166,6 +170,7 @@ dialog img{width:100%;border-radius:8px;display:block;margin:10px 0}
 
   <div class="side">
     <div class="strip" id="strip" aria-label="Prendas"></div>
+    <button class="linkbtn" id="restart" hidden>Empezar de nuevo</button>
 
     <div class="panel">
       <div class="tabs" role="tablist">
@@ -238,6 +243,18 @@ dialog img{width:100%;border-radius:8px;display:block;margin:10px 0}
 <input type="file" id="fileP" accept="image/*" class="sr" aria-hidden="true" tabindex="-1">
 <input type="file" id="fileB" accept="image/*" class="sr" aria-hidden="true" tabindex="-1">
 <input type="file" id="fileL" accept="image/*" class="sr" aria-hidden="true" tabindex="-1">
+<dialog id="instDlg">
+  <strong>Instalar la app</strong>
+  <div id="instAnd">
+    <p class="note" style="margin:10px 0">Si no apareció la ventana para instalar:</p>
+    <ol class="steps"><li>Abre esta página en <b>Chrome</b>.</li><li>Toca el menú <b>⋮</b> arriba a la derecha.</li><li>Elige <b>Instalar app</b> o <b>Agregar a pantalla principal</b>.</li></ol>
+  </div>
+  <div id="instIos" hidden>
+    <ol class="steps"><li>Abre esta página en <b>Safari</b>.</li><li>Toca <b>Compartir</b> (el cuadro con la flecha).</li><li>Elige <b>Agregar a inicio</b>.</li></ol>
+  </div>
+  <p class="note" style="margin:0 0 12px">Quedará un ícono en tu pantalla de inicio y la app funcionará aunque no tengas internet.</p>
+  <button class="btn" id="instClose" style="width:100%">Entendido</button>
+</dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <dialog id="dlg">
   <strong>Tu imagen está lista</strong>
@@ -380,7 +397,8 @@ async function getNet(){
   if(!window.tf)throw new Error("No se pudo cargar el motor de recorte. Revisa tu conexión y recarga la página.");
   if(!ENG.order){const m=recall("motor")||"",ts=+(m.split(":")[1]||0);
     // si la GPU falló en este teléfono, usar el modo alternativo por 3 días y luego volver a intentar con la GPU
-    ENG.order=(m.startsWith("wasm")&&Date.now()-ts<3*864e5)?["wasm","cpu"]:["webgl","wasm","cpu"]}
+    // En celulares no se usa la gráfica (GPU): sus fallas borraban los colores de la prenda.
+    ENG.order=(MOBILE||(m.startsWith("wasm")&&Date.now()-ts<3*864e5))?["wasm","cpu"]:["webgl","wasm","cpu"]}
   const G=JSON.parse($("graph").textContent);
   while(ENG.i<ENG.order.length){
     const kind=ENG.order[ENG.i];let net=null;
@@ -446,7 +464,7 @@ async function predict(img,W,H){
   const x=toInput(img,W,H);
   for(let attempt=0;attempt<5;attempt++){
     const net=await getNet();
-    if(ENG.kind!=="webgl")busy("Quitando el fondo (modo alternativo, puede tardar un poco más)…");
+    if(ENG.kind!=="webgl")busy(MOBILE?"Quitando el fondo…":"Quitando el fondo (modo alternativo, puede tardar un poco más)…");
     const limit=ENG.kind==="cpu"?300000:ENG.kind==="wasm"?90000:(ENG.firstDone?20000:(ENG.webglRetried?30000:45000));
     try{
       const p=await withTimeout(runNet(net,x),limit);
@@ -525,12 +543,26 @@ function guided(I,p,W,H,r,eps){
 
 /* ---------- prendas ---------- */
 function defaults(){return{s:.86,cx:.5,by:null,sh:35,ed:1,ct:0,cb:0}}
+async function openImage(src,useURL){
+  let url=null;
+  try{
+    if(useURL){url=URL.createObjectURL(src);const img=await loadImg(url);try{await img.decode()}catch(e){}return{img,url}}
+    return{img:await loadImg(await readURL(src)),url:null};
+  }catch(e){if(url)URL.revokeObjectURL(url);return null}
+}
 async function decodeToCanvas(src){
-  let img;try{img=await loadImg(await readURL(src))}catch(_){return null}
-  const nw=img.naturalWidth,nh=img.naturalHeight;
-  const k=Math.min(1,MAXW/Math.max(nw,nh)),W=Math.round(nw*k),H=Math.round(nh*k);
-  const c=document.createElement("canvas");c.width=W;c.height=H;const g=c.getContext("2d",{willReadFrequently:true});g.imageSmoothingQuality="high";g.drawImage(img,0,0,W,H);
-  return c;
+  // 1º intento: enlace directo al archivo (rápido, poca memoria). 2º: copia completa en texto.
+  for(const useURL of [true,false]){
+    const o=await openImage(src,useURL);if(!o)continue;
+    const img=o.img,nw=img.naturalWidth,nh=img.naturalHeight;
+    if(!nw||!nh){if(o.url)URL.revokeObjectURL(o.url);continue}
+    const k=Math.min(1,MAXW/Math.max(nw,nh)),W=Math.max(1,Math.round(nw*k)),H=Math.max(1,Math.round(nh*k));
+    const c=document.createElement("canvas");c.width=W;c.height=H;const g=c.getContext("2d",{willReadFrequently:true});g.imageSmoothingQuality="high";g.drawImage(img,0,0,W,H);
+    const ok=!emptyPix(g.getImageData(0,0,W,H));   // leer de inmediato confirma que la foto quedó copiada
+    if(o.url)URL.revokeObjectURL(o.url);
+    if(ok)return c;
+  }
+  return null;
 }
 function thumbOf(c){const t=document.createElement("canvas"),k=150/Math.max(c.width,c.height);t.width=Math.round(c.width*k);t.height=Math.round(c.height*k);
   t.getContext("2d",{willReadFrequently:true}).drawImage(c,0,0,t.width,t.height);return t.toDataURL("image/jpeg",.8)}
@@ -602,9 +634,23 @@ async function processItem(it){
     if(first&&hasEd){const e=it.edits;it.edits=new Uint8Array(W*H);rebuild(it);it.baseH=it.box.h;it.edits=e;rebuild(it)}
     else{rebuild(it);if(first)it.baseH=it.box.h}
     if(first)it.p.by=touchesBottom(it)?1:.95;
+    if(blackCut(it)&&!it.retried){            // la prenda salió negra: volver a abrir la foto y repetir
+      it.retried=true;const c2=it.file&&await decodeToCanvas(it.file);
+      if(c2&&c2.width===W&&c2.height===H){it.src=c2;return processItem(it)}
+    }
     it.ready=true;
   }catch(e){console.error(e);it.err=true;toast(e&&e.message&&/motor|navegador|app por completo/.test(e.message)?e.message:/foto vacía/.test(e.message)?"No se pudo leer la foto. Elígela de nuevo.":"No se pudo recortar esta foto. Intenta con otra.",5000)}
   busy("");renderStrip();syncControls();draw();
+}
+/* ¿La parte visible de la prenda quedó completamente negra? */
+function blackCut(it){
+  const a=it.img.data;let n=0,s=0;
+  for(let i=0;i<a.length;i+=4*61){if(a[i+3]>200){n++;s+=Math.max(a[i],a[i+1],a[i+2])}}
+  if(n<200)return false;
+  // comparar con la foto original: si la original también es muy oscura, no es error
+  const g=it.src.getContext("2d",{willReadFrequently:true}).getImageData(0,0,it.W,it.H).data;let s2=0,n2=0;
+  for(let i=0;i<g.length;i+=4*61){if(a[i+3]>200){n2++;s2+=Math.max(g[i],g[i+1],g[i+2])}}
+  return s/n<6&&s2/Math.max(1,n2)>20;
 }
 function alphaAt(it,i,y,lo,hi,t0,t1){
   const e=it.edits[i];if(e===1)return 0;if(e===2)return 255;
@@ -687,7 +733,7 @@ function sizeStage(){
 
 /* ---------- fondos ---------- */
 async function addBg(n,src,custom){
-  const img=await loadImg(src);state.bgs.push({n,img,src,custom});renderBgs();
+  const img=await loadImg(src);state.bgs.push({n,img,src,custom});
 }
 function renderBgs(){
   const box=$("bgs");box.innerHTML="";
@@ -713,8 +759,16 @@ function renderStrip(){
   if(state.items.length){const a=document.createElement("button");a.className="thumb add";a.textContent="+";a.setAttribute("aria-label","Agregar otra prenda");a.onclick=pick;s.appendChild(a)}
   if(s.scrollWidth>s.clientWidth)s.scrollLeft=s.scrollWidth;
   s.style.display=state.items.length?"flex":"none";
+  renderRestart();
 }
 function pick(){$("fileP").click()}
+function renderRestart(){$("restart").hidden=!state.items.length}
+$("restart").onclick=()=>{
+  const n=state.items.filter(i=>(i.ready||i.compact)&&!isSaved(i)).length;
+  if(n&&!confirm(n===1?"Hay 1 prenda sin guardar. ¿Borrar todo y empezar de nuevo?":"Hay "+n+" prendas sin guardar. ¿Borrar todo y empezar de nuevo?"))return;
+  state.items=[];state.cur=-1;recent.length=0;
+  renderStrip();syncControls();draw();toast("Listo para una prenda nueva");
+};
 $("pickFirst").onclick=pick;$("addMore").onclick=pick;
 $("fileP").onchange=e=>{const f=e.target.files[0];e.target.value="";if(f)addProduct(f)};
 
@@ -736,7 +790,7 @@ for(const id in ctl){$(id).oninput=()=>{const it=cur();if(!it||!it.ready)return;
   if(id==="ed"||id==="ct"||id==="cb"){if(!rb)rb=requestAnimationFrame(()=>{rb=0;rebuild(it);draw()})}else draw()}}
 $("redoAlt").onclick=()=>{const it=cur();if(!it||!it.ready)return;
   useAlt();it.ready=false;renderStrip();draw();
-  state.queue=state.queue.then(()=>processItem(it)).then(()=>toast("Listo. La app usará el modo alternativo en este teléfono.",4000)).catch(()=>{});};
+  state.queue=state.queue.then(()=>processItem(it)).then(()=>toast(MOBILE?"Listo, recorte rehecho.":"Listo. La app usará el modo alternativo en este equipo.",4000)).catch(()=>{});};
 $("center").onclick=()=>{const it=cur();if(it&&it.ready){it.p.cx=.5;draw()}};
 $("floor").onclick=()=>{const it=cur();if(it&&it.ready){it.p.by=1;draw()}};
 $("reset").onclick=()=>{const it=cur();if(!it||!it.ready)return;it.p=defaults();rebuild(it);it.p.by=touchesBottom(it)?1:.95;syncControls();draw()};
@@ -937,14 +991,22 @@ $("dlgClose").onclick=()=>{$("dlg").close();$("dlgImg").removeAttribute("src");i
 
 /* ---------- app instalable ---------- */
 let installEv=null;
-window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();installEv=e;$("install").hidden=false});
-$("install").onclick=async()=>{if(!installEv)return;installEv.prompt();try{await installEv.userChoice}catch(e){}installEv=null;$("install").hidden=true};
-window.addEventListener("appinstalled",()=>{$("install").hidden=true;toast("App instalada. Búscala en tu pantalla de inicio.")});
+window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();installEv=e});
+/* El botón se ve siempre, salvo cuando la app ya está abierta como app instalada */
+const STANDALONE=(window.matchMedia&&matchMedia("(display-mode: standalone)").matches)||navigator.standalone===true;
+$("install").hidden=STANDALONE;
+$("install").onclick=async()=>{
+  if(installEv){installEv.prompt();let r=null;try{r=await installEv.userChoice}catch(e){}installEv=null;if(r&&r.outcome==="accepted")$("install").hidden=true;return}
+  const ios=/iphone|ipad|ipod/i.test(navigator.userAgent);
+  $("instIos").hidden=!ios;$("instAnd").hidden=ios;$("instDlg").showModal();
+};
+$("instClose").onclick=()=>$("instDlg").close();
+window.addEventListener("appinstalled",()=>{$("install").hidden=true;installEv=null;toast("App instalada. Búscala en tu pantalla de inicio.")});
 if("serviceWorker" in navigator&&location.protocol==="https:"){
   navigator.serviceWorker.register("sw.js").then(reg=>{
     const offer=w=>{$("update").hidden=false;$("updateBtn").onclick=()=>{const it=cur();
       if(it&&it.ready&&!isSaved(it)&&!confirm("La prenda actual no se ha guardado. ¿Actualizar de todos modos?"))return;
-      w.postMessage("activar")}};
+      window.__wantReload=true;w.postMessage("activar");setTimeout(()=>location.reload(),4000)}};
     if(reg.waiting&&navigator.serviceWorker.controller)offer(reg.waiting);
     reg.addEventListener("updatefound",()=>{const w=reg.installing;if(!w)return;
       w.addEventListener("statechange",()=>{if(w.state==="installed"&&navigator.serviceWorker.controller)offer(w)})});
@@ -952,18 +1014,20 @@ if("serviceWorker" in navigator&&location.protocol==="https:"){
   }).catch(()=>{});
   // solo recargar cuando el usuario pidió actualizar (no en la primera instalación)
   const hadCtl=!!navigator.serviceWorker.controller;let reloaded=false;
-  navigator.serviceWorker.addEventListener("controllerchange",()=>{if(!hadCtl||reloaded)return;reloaded=true;location.reload()});
+  navigator.serviceWorker.addEventListener("controllerchange",()=>{if((!hadCtl&&!window.__wantReload)||reloaded)return;reloaded=true;location.reload()});
 }
 
 /* ---------- inicio ---------- */
 (async function init(){
   const want=recall("fondo");
-  for(const b of window.__BG)await addBg(b.n,b.d,false);
+  for(const b of window.__BG)try{await addBg(b.n,b.d,false)}catch(e){console.warn("Fondo",b.n,e)}
   const i=state.bgs.findIndex(b=>b.n===want);if(i>=0)state.bg=i;
   let pos={},mine=[];try{pos=JSON.parse(recall("logoPos")||"{}")||{}}catch(e){}try{mine=JSON.parse(recall("logosMios")||"[]")||[]}catch(e){}
   for(const d of window.__LOGOS)try{await addLogo(d)}catch(e){}
   for(const d of mine)try{await addLogo(Object.assign({},d,{custom:true}))}catch(e){}
   state.logos.forEach(l=>{const p=pos[l.id];if(p){l.on=!!p.on;if(typeof p.x==="number"){l.x=p.x;l.y=p.y;l.w=p.w;l.r=p.r||0}}});
+  // primera vez: el logo de Fabi Fashion ya viene puesto
+  if(!recall("logoPos")){const f=state.logos.find(l=>l.id==="fabi");if(f)f.on=true}
   state.al=state.logos.findIndex(l=>l.on);
   renderBgs();renderLogos();renderStrip();syncControls();sizeStage();
   window.addEventListener("resize",sizeStage);
